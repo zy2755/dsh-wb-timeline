@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh"><head><meta charset="utf-8"><title>preview</title>
+<style>
+  html,body{margin:0;height:100%;background:#191919;color:#e5e5e5;font-family:"Microsoft YaHei",system-ui,sans-serif}
+  .wrap{display:flex;height:100vh}
+  .side{width:220px;background:#141414;flex:none}
+  .main{flex:1;position:relative;min-width:0}
+  [data-conversation-scroll]{position:absolute;inset:0;overflow:auto;padding:40px 60px;box-sizing:border-box}
+  [data-chat-flow]{max-width:560px}
+  .msg{margin:26px 0;padding:14px 16px;border-radius:10px;background:#242424;font-size:14px;line-height:1.6}
+  .ans{margin:14px 0 30px;color:#9a9a9a;font-size:14px;line-height:1.7}
+</style></head>
+<body>
+<div class="wrap"><div class="side"></div>
+  <div class="main">
+    <div data-slot="main.conversation"><div data-slot="conversation.view">
+      <div data-conversation-scroll>
+        <nav aria-label="轮次导航" style="position:absolute;left:14px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:8px"><button aria-label="跳转到第 1 轮" style="width:14px;height:2px;border:0;background:#666;padding:0"></button><button aria-label="跳转到第 2 轮" style="width:14px;height:2px;border:0;background:#666;padding:0"></button></nav>
+        <div data-chat-flow>
+          <div class="msg" data-chat-flow-kind="user" data-chat-node-key="m1">你知道 workbuddy 的「消息导航」侧栏是怎么实现的吗？我挺好奇它的刻度和展开手感。</div>
+          <div class="ans">简单说，它是一条固定在右侧的提问刻度……</div>
+          <div class="msg" data-chat-flow-kind="user" data-chat-node-key="m2">右侧没有，重启过一遍软件还是不见，帮我看看日志吧。</div>
+          <div class="ans">我先去查加载链路……</div>
+          <div class="msg" data-chat-flow-kind="user" data-chat-node-key="m3">哦。不对，是像这样的展开动画，中间还会有一个展开的动作。</div>
+          <div class="ans">明白，我按 WorkBuddy 的原始参数重做一遍……</div>
+          <div class="msg" data-chat-flow-kind="user" data-chat-node-key="m4">出现了</div>
+          <div class="ans">好，那我把诊断角标撤掉……</div>
+          <div class="msg" data-chat-flow-kind="user" data-chat-node-key="m5">和需求有偏差，能把这些小横线也做到里面吗？</div>
+          <div class="ans">可以，每行右侧带一条迷你刻度……</div>
+        </div>
+      </div>
+    </div></div>
+  </div>
+</div>
+<script>window.__ModuleLoader__ = { load(m){ m.factory(function(){ return {}; }); } };</script>
+<script src="./client.js"></script>
+<script>
+  setTimeout(function(){
+    if (location.hash.indexOf('static') >= 0) {
+    setTimeout(function(){
+      var st=document.createElement('style'); st.textContent='.wbnav-panel,.wbnav-surface,.wbnav-item,.wbnav-text,.wbnav-indicator,.wbnav-foot{transition:none!important}'; document.head.appendChild(st);
+      var root=document.querySelector('.wbnav-root'), host=document.querySelector('.wbnav-host');
+      if(root){ root.setAttribute('data-open',''); host.setAttribute('data-open',''); }
+      if(location.hash.indexOf('nohide') >= 0){ var sw=document.querySelector('.wbnav-foot-switch'); if(sw) sw.click(); }
+    }, 400);
+  }
+  if (location.hash === '#open' || location.hash.indexOf('static') >= 0) {
+      var hit = document.querySelector('.wbnav-hit');
+      if (hit) hit.dispatchEvent(new PointerEvent('pointerenter'));
+    }
+  }, 500);
+</script>
+</body></html>

@@ -449,30 +449,63 @@ window.__ModuleLoader__.load({
       const kind = el.getAttribute('data-chat-flow-kind') || '';
       return kind === 'user' || kind === 'steering' || kind === 'question-reply';
     }
+    // The ctx question source carries the bare message id (a UUID), while dsh's
+    // DOM node key may wrap it (e.g. "input-message:<id>:start"). Equality
+    // alone therefore misses whenever the richer ctx source wins, and the old
+    // 14-char text fallback then picked the WRONG row for similar questions
+    // ("帮我看下这个项目https://github..." vs "看下这个项目https://github...").
+    // Match the id inside the key instead, and make text fallback use a long
+    // whitespace-free prefix.
+    function compactText(value) {
+      return String(value || '').replace(/\s+/g, '');
+    }
+    function keyLooksLikeMessage(key, messageId) {
+      if (!key || !messageId) return false;
+      const id = String(messageId);
+      if (!id) return false;
+      if (key === id) return true;
+      return id.length >= 8 && key.indexOf(id) >= 0;
+    }
     function findChatTargets(root, question) {
       const nodeKey = String(question.messageId);
-      const text = cleanLabel(question.text || '').slice(0, 14);
-      const rows = root.querySelectorAll(
+      const nodes = root.querySelectorAll(
         '[data-chat-call-id], [data-chat-node-key], [data-chat-group-key], [data-chat-turn]',
       );
       const exact = [];
-      const byText = [];
-      for (const el of rows) {
+      for (const el of nodes) {
         if (el.closest('[data-sidebar-right-session]') !== null) continue;
         // Real user messages can live inside a folded turn-process block
         // ([data-step-process-body]) once a turn is complete — so never skip by
-        // location. Instead only trust user-author flow rows, which excludes the
-        // model→sub-agent prompts / injected context rendered in the same block.
-        if (el.dataset.chatNodeKey === nodeKey) { exact.push(el); continue; }
-        if (!isUserFlow(el)) continue;
-        const body = (el.textContent || '').replace(/\s+/g, ' ');
-        if (text.length >= 4 && body.indexOf(text) >= 0) byText.push(el);
+        // location; matching by id still excludes model→sub-agent / context rows,
+        // which have their own keys.
+        if (keyLooksLikeMessage(el.dataset.chatNodeKey || '', nodeKey)) exact.push(el);
       }
       if (exact.length) {
         // Prefer a rendered user row over a hidden/related one with the same key.
         return exact.sort((a, b) => (isUserFlow(b) ? 1 : 0) - (isUserFlow(a) ? 1 : 0));
       }
-      return byText;
+      // Text fallback: compare a long, whitespace-free prefix and take the
+      // longest prefix that matches anything, so a shorter question which is a
+      // prefix/substring of another one can never hijack the other's row.
+      const needle = compactText(cleanLabel(question.text || ''));
+      if (needle.length < 4) return [];
+      const candidates = [];
+      for (const el of nodes) {
+        if (el.closest('[data-sidebar-right-session]') !== null) continue;
+        if (!isUserFlow(el)) continue;
+        candidates.push({ el, body: compactText(el.textContent || '') });
+      }
+      for (const len of [64, 40, 28, 20]) {
+        if (needle.length <= len && len !== 64) continue;
+        const prefix = needle.slice(0, Math.min(len, needle.length));
+        const hits = candidates.filter(c => c.body.indexOf(prefix) >= 0).map(c => c.el);
+        if (hits.length) return hits;
+      }
+      if (needle.length <= 20) {
+        const hits = candidates.filter(c => c.body.indexOf(needle) >= 0).map(c => c.el);
+        if (hits.length) return hits;
+      }
+      return [];
     }
     function materialize(initial, root) {
       const hidden = [];
@@ -524,35 +557,34 @@ window.__ModuleLoader__.load({
       return clicked;
     }
 
-    function scrollAndFlash(row, rows, onDiag, attempt) {
-      const target = hasRenderedBox(row) ? row : rows.find(hasRenderedBox);
+    // Scroll to the question's row. Re-queries the DOM on every retry because
+    // unfolding a process group re-renders the rows and detaches old references.
+    function scrollToQuestion(question, onDiag, attempt, onMissing) {
+      const root = mainChatRoot();
+      let rows = findChatTargets(root, question);
+      if (rows.length === 0 && root !== document) rows = findChatTargets(document, question);
+      if (rows.length === 0) {
+        if (onMissing) onMissing();
+        else if (onDiag) onDiag(t('state.notfound'));
+        return;
+      }
+      let target = rows.find(hasRenderedBox);
       if (!target) {
+        const row = rows[0];
+        materialize(row, root);
+        if (attempt === 0) unfoldProcess(row);
         if (attempt < 24 && typeof requestAnimationFrame === 'function') {
-          requestAnimationFrame(() => scrollAndFlash(row, rows, onDiag, attempt + 1));
+          requestAnimationFrame(() => scrollToQuestion(question, onDiag, attempt + 1, onMissing));
           return;
         }
         if (onDiag) onDiag('行未渲染 → 加载历史');
+        if (onMissing) onMissing();
         return;
       }
       try { target.scrollIntoView({ behavior: behavior(), block: 'center', inline: 'nearest' }); }
-      catch (_error) { target.scrollIntoView(); }
+      catch (_error) { try { target.scrollIntoView(); } catch (_e2) { /* non-critical */ } }
       flash(target);
       if (onDiag) onDiag('已跳转 ✓');
-    }
-
-    function reveal(root, question, onDiag) {
-      let rows = findChatTargets(root, question);
-      if (rows.length === 0 && root !== document) {
-        rows = findChatTargets(document, question);
-      }
-      if (rows.length === 0) {
-        return false;
-      }
-      const row = rows.find(hasRenderedBox) || rows[0];
-      materialize(row, root);
-      if (!hasRenderedBox(row)) unfoldProcess(row);
-      requestAnimationFrame(() => scrollAndFlash(row, rows, onDiag, 0));
-      return true;
     }
     function geometry(port) {
       if (!port) return null;
@@ -764,7 +796,7 @@ window.__ModuleLoader__.load({
         const key = row.dataset.chatNodeKey;
         let seq = null;
         for (const question of S.questions) {
-          if (key === question.messageId) { seq = question.seq; break; }
+          if (keyLooksLikeMessage(key || '', question.messageId)) { seq = question.seq; break; }
         }
         if (seq === null) continue;
         // Folded process rows have no box; they must not win the "current" race.
@@ -786,30 +818,41 @@ window.__ModuleLoader__.load({
     function jump(question) {
       setDiag(t('state.locating'));
       setOpen(true);
-      if (reveal(mainChatRoot(), question, setDiag)) return;
-      const ctx = S.ctx;
-      if (!ctx || !ctx.sidebarRight || !ctx.sessions) { setDiag(t('state.notfound')); return; }
-      let mounted;
-      try { mounted = ctx.sidebarRight.mounted.getSnapshot(); } catch (_e) { mounted = undefined; }
-      const sid = mounted !== undefined ? mounted : S.lastSessionId;
-      let binding;
-      try { binding = sid !== undefined ? ctx.sessions.binding(sid) : undefined; } catch (_e) { binding = undefined; }
-      if (!binding || !binding.session || typeof binding.session.loadOlder !== 'function') {
-        setDiag(t('state.notfound'));
-        return;
-      }
-      let rounds = 0;
-      const loadMore = () => {
-        if (rounds++ > 12) { setDiag(t('state.notfound')); return; }
+      let loading = false;
+      const loadMore = (rounds) => {
+        if (loading) return;
+        if (rounds > 12) { setDiag(t('state.notfound')); return; }
+        const ctx = S.ctx;
+        if (!ctx || !ctx.sidebarRight || !ctx.sessions) { setDiag(t('state.notfound')); return; }
+        let mounted;
+        try { mounted = ctx.sidebarRight.mounted.getSnapshot(); } catch (_e) { mounted = undefined; }
+        const sid = mounted !== undefined ? mounted : S.lastSessionId;
+        let binding;
+        try { binding = sid !== undefined ? ctx.sessions.binding(sid) : undefined; } catch (_e) { binding = undefined; }
+        if (!binding || !binding.session || typeof binding.session.loadOlder !== 'function') {
+          setDiag(t('state.notfound'));
+          return;
+        }
+        loading = true;
         setDiag(t('state.loading'));
         Promise.resolve(binding.session.loadOlder()).then(() => {
+          loading = false;
           requestAnimationFrame(() => {
-            if (reveal(mainChatRoot(), question, setDiag)) return;
-            loadMore();
+            scrollToQuestion(question, setDiag, 0, () => loadMore(rounds + 1));
           });
-        }).catch(() => setDiag(t('state.failed')));
+        }).catch(() => { loading = false; setDiag(t('state.failed')); });
       };
-      loadMore();
+      // Prefer whatever is already in the DOM (possibly folded inside a process
+      // group: unfold and retry first). Only ask for older history if the row
+      // is truly absent — or if it never becomes visible.
+      const root = mainChatRoot();
+      const present = findChatTargets(root, question).length > 0
+        || (root !== document && findChatTargets(document, question).length > 0);
+      if (present) {
+        requestAnimationFrame(() => scrollToQuestion(question, setDiag, 0, () => loadMore(0)));
+      } else {
+        loadMore(0);
+      }
     }
     function sync() {
       // Last line of defence: if anything below throws, surface the REAL error

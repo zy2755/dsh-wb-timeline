@@ -1,6 +1,6 @@
 {
   "name": "@dsh-local/dsh-wb-timeline",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "WorkBuddy-style question ruler navigator (clip-path folding rail) for DeepSeek Harness desktop",

@@ -304,6 +304,24 @@ window.__ModuleLoader__.load({
       '[data-chat-flow-kind="question-reply"][data-chat-node-key]',
     ].join(', ');
 
+    // innerText forces a synchronous layout for every message node, which got
+    // expensive on long conversations when this ran on every poll tick. Cache
+    // the rendered label per node and only re-read when its text length changes.
+    const DOM_LABEL_CACHE = new Map();
+    function domLabel(el) {
+      let rawLen = 0;
+      let raw = '';
+      try { raw = el.textContent || ''; rawLen = raw.length; } catch (_error) { raw = ''; }
+      const hit = DOM_LABEL_CACHE.get(el);
+      if (hit && hit.len === rawLen) return hit.label;
+      let text = '';
+      try { text = el.innerText || raw; } catch (_error) { text = raw; }
+      const label = cleanLabel(text);
+      if (DOM_LABEL_CACHE.size > 400) DOM_LABEL_CACHE.clear();
+      DOM_LABEL_CACHE.set(el, { len: rawLen, label });
+      return label;
+    }
+
     function readQuestionsDOM() {
       let scope = mainChatRoot();
       let nodes = scope.querySelectorAll(USER_FLOW_SELECTOR);
@@ -327,8 +345,7 @@ window.__ModuleLoader__.load({
         const mid = String(el.getAttribute('data-chat-node-key') || '');
         if (!mid || seen.has(mid)) continue;
         seen.add(mid);
-        const text = cleanLabel(el.innerText || el.textContent || '');
-        out.push({ seq: seq++, messageId: mid, text });
+        out.push({ seq: seq++, messageId: mid, text: domLabel(el) });
       }
       return out;
     }
@@ -811,7 +828,14 @@ window.__ModuleLoader__.load({
       S.lastPort = port;
       S.scrollBound = null;
       if (port) {
-        S.scrollBound = () => measureActive();
+        // Coalesce scroll events into one measurement per animation frame; the
+        // previous version ran a full-conversation layout read on every event.
+        S.scrollBound = () => {
+          if (S.scrollTick) return;
+          const schedule = typeof requestAnimationFrame === 'function'
+            ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
+          S.scrollTick = schedule(() => { S.scrollTick = 0; measureActive(); });
+        };
         port.addEventListener('scroll', S.scrollBound, { passive: true });
       }
     }
@@ -896,7 +920,19 @@ window.__ModuleLoader__.load({
           if (mounted !== undefined) S.lastSessionId = mounted;
           const binding = sid !== undefined ? ctx.sessions.binding(sid) : undefined;
           const snap = binding ? binding.eventSource.getSnapshot() : undefined;
-          questions = readQuestionsCtx(snap);
+          // Rebuilding the question list from the whole event log every 300ms
+          // is wasted work while the conversation is idle. Cache it keyed by the
+          // snapshot's entries array and tail entry; recompute only on change.
+          const entries = snap && Array.isArray(snap.entries) ? snap.entries : null;
+          const len = entries ? entries.length : 0;
+          const tail = len ? entries[len - 1] : null;
+          const cache = S.ctxCache;
+          if (entries && cache && cache.len === len && cache.tail === tail) {
+            questions = cache.out;
+          } else {
+            questions = readQuestionsCtx(snap);
+            S.ctxCache = { len, tail, out: questions };
+          }
           if (questions.length) source = 'ctx';
         } catch (_e) { /* fall through to DOM */ }
       }
@@ -920,8 +956,16 @@ window.__ModuleLoader__.load({
       S.host.style.left = S.box.left + 'px';
       S.host.style.width = S.box.width + 'px';
       S.host.style.height = S.box.height + 'px';
+      const sigBefore = S.signature;
+      const boxKey = S.box.top + ',' + S.box.left + ',' + S.box.height;
+      const boxChanged = boxKey !== S.lastBoxKey;
+      S.lastBoxKey = boxKey;
       renderTicks(false);
-      measureActive();
+      // Only re-scan every conversation row for the active question when
+      // something actually changed; scrolling is handled by bindScroll's rAF.
+      // A slow background refresh (every 4th tick) catches late DOM growth.
+      S.measureTick = (S.measureTick || 0) + 1;
+      if (S.signature !== sigBefore || boxChanged || (S.measureTick % 4) === 0) measureActive();
     }
 
     // ---------- FACTORY-LEVEL SELF-START (the core fix) ----------
@@ -1098,11 +1142,22 @@ window.__ModuleLoader__.load({
     }
 
     // Boot the instant the script loads; robust to body not being ready yet.
+    // Defer the actual DOM/Boot work by a frame + task so the host's page-plugin
+    // sync finishes before our polling loop starts competing for the main thread.
     if (typeof document !== 'undefined') {
-      if (document.body) boot();
+      const later = (fn) => {
+        const run = () => setTimeout(() => { try { fn(); } catch (_error) { /* non-critical */ } }, 0);
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+        else run();
+      };
+      if (document.body) later(boot);
       else {
-        document.addEventListener('DOMContentLoaded', boot, { once: true });
-        const poll = setInterval(() => { if (document.body) { clearInterval(poll); boot(); } }, 30);
+        document.addEventListener('DOMContentLoaded', () => later(boot), { once: true });
+        const poll = setInterval(() => {
+          if (!document.body) return;
+          clearInterval(poll);
+          later(boot);
+        }, 30);
       }
     }
 

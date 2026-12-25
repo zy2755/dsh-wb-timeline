@@ -1,6 +1,6 @@
 {
   "name": "@dsh-local/dsh-wb-timeline",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "WorkBuddy-style question ruler navigator (clip-path folding rail) for DeepSeek Harness desktop",
@@ -23,7 +23,6 @@
     },
     "client": {
       "platform": "web",
-      "immediately": true,
       "inject": [
         "@deepseek-ai/dsh-api-session-controller",
         "@deepseek-ai/dsh-client-locale",
